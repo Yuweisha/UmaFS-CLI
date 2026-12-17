@@ -126,6 +126,45 @@ umadl -g DownloadLogin       指定分组
 
 GUI 控件：分组下拉、并发数、目录选择、**代理**、检查清单 / 开始下载 / 停止、进度条、状态栏、日志区。
 
+### CDN 目录模式（直接读服务器镜像）
+
+umafs 可以把 CDN 目录布局当数据源，不需要本机游戏：
+
+```
+umafs --cdn F:\Kitaworks\cdnmirror --platform pc ls chara/chr1001
+umafs --cdn F:\Kitaworks\cdnmirror --platform pc cat chara/chr1001/chr_icon_1001
+umafs --cdn F:\Kitaworks\cdnmirror --platform pc export chara/chr1001 D:\out
+umafs --cdn F:\Kitaworks\cdnmirror --platform android export sound/v D:\out
+```
+
+- 索引取自 `<cdn>/Manifest`（自动识别 root → 平台清单 → 41 个分清单）
+- 数据按**每个文件自身**有无扩展名路由：
+  - 无扩展名 → `<cdn>/<平台>/assetbundles/{xx}/{hash}`
+  - 有扩展名 → `<cdn>/Generic/{xx}/{hash}`
+- 解密密钥来自清单第 7 字段，不需要本机 meta
+- 挂载视图是**合并的**：`Windows/assetbundles` 与 `Generic` 同时可见，按资源路径组织
+- `--cdn` 也可只写平台名（`--cdn pc`），此时用配置里的 `cdnRoot`：
+  `umafs config set-cdn F:\Kitaworks\cdnmirror`
+
+挂载：
+
+```
+umafs --cdn F:\Kitaworks\cdnmirror --platform pc mount V:
+umafs --cdn F:\Kitaworks\cdnmirror --platform pc mount F:\Kitaworks\vfs   目录挂载
+```
+
+**Windows 会话隔离**：挂载点只对**创建它的登录会话**可见。RDP/控制台里启动正常；
+用 SSH 远程启动的挂载在别的会话看不到 —— 那种场景用 `export` 直接取文件。
+目录挂载要求目标目录**原本不存在**（WinFsp 会创建它）。
+
+### 简化的挂载参数
+
+```
+umafs mount             自动挑一个空闲盘符
+umafs mount U:          指定盘符
+umafs U:                等价于 mount U:
+```
+
 ### 用 resource_version 推导根清单
 
 不依赖 root API，直接用 `start_session` 返回的 `resource_version` 算出根清单 hash：

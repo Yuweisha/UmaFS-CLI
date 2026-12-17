@@ -42,6 +42,8 @@ internal static class Program
         string? fetchOut = null, fetchGroup = "DeleteOnLogin";
         int fetchParallel = 8;
         bool dryRun = false, noVerify = false;
+        string? cdnArg = null;
+        var cdnPlatform = GamePlatform.Windows;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -60,6 +62,21 @@ internal static class Program
                     break;
                 case "-l" or "--label":
                     label = ++i < args.Length ? args[i] : null;
+                    break;
+                case "--cdn":
+                    cdnArg = ++i < args.Length ? args[i] : null;
+                    break;
+                case "--platform" or "--plat":
+                    if (i + 1 < args.Length)
+                    {
+                        if (!GamePlatformExtensions.TryParse(args[i + 1], out var cpv))
+                        {
+                            Console.Error.WriteLine($"未知平台: {args[i + 1]}（可用: pc / android / ios）");
+                            return 2;
+                        }
+                        cdnPlatform = cpv;
+                        i++;
+                    }
                     break;
                 case "--no-ext":
                     noExt = true;
@@ -96,45 +113,91 @@ internal static class Program
 
         if (noExt) Naming.EnableExtensions = false;
 
-        // 目录优先级：-r / UMAFSPATH（上面的 root 初值） > config.json > 自动探测
         var config = UmaFsConfig.Load();
-        string rootSource = "命令行/环境变量";
-        bool rootFromUser = !string.IsNullOrWhiteSpace(root);
 
-        if (!rootFromUser && config.HasValidRoot)
+        // ---- CDN 目录模式：索引与数据都来自 CDN 布局，不需要本机游戏 ----
+        bool cdnMode = false;
+        string? cdnRoot = null;
+        if (!string.IsNullOrWhiteSpace(cdnArg))
         {
-            root = config.PersistentRoot!;
-            rootSource = $"配置文件 {UmaFsConfig.DefaultPath}";
-        }
-
-        if (string.IsNullOrWhiteSpace(root) || !AssetStore.LooksLikeDataDirectory(root))
-        {
-            var detected = AssetStore.AutoDetect();
-            if (detected is not null)
+            cdnMode = true;
+            if (GamePlatformExtensions.TryParse(cdnArg, out var cpFromArg))
             {
-                root = detected;
-                rootSource = "自动探测";
+                cdnPlatform = cpFromArg;
+                cdnRoot = config.CdnRoot;
+            }
+            else
+            {
+                cdnRoot = Path.GetFullPath(cdnArg);
+            }
+
+            if (!string.IsNullOrWhiteSpace(cdnRoot) && string.Equals(config.CdnRoot, cdnRoot, StringComparison.OrdinalIgnoreCase) is false)
+            {
+                config.CdnRoot = cdnRoot;
+                config.Save();
             }
         }
-
-        if (!AssetStore.LooksLikeDataDirectory(root))
+        else if (!string.IsNullOrWhiteSpace(config.CdnRoot) && Directory.Exists(config.CdnRoot))
         {
-            Console.Error.WriteLine("找不到游戏数据目录。用 -r <Persistent 路径> 指定，或设置环境变量 UMAFSPATH。");
-            return 2;
+            // 已配置过 CDN 根时，--platform 也可直接切 CDN 模式
+            if (GamePlatformExtensions.TryParse(cdnArg, out _)) { }
         }
 
-        // 探测到有效目录就记下来，下次不必再找
-        if (!string.Equals(config.PersistentRoot, root, StringComparison.OrdinalIgnoreCase))
+        AssetIndex index;
+        if (cdnMode)
         {
-            config.PersistentRoot = root;
-            if (config.Save()) Console.Error.WriteLine($"[config] 已记住游戏目录（来源: {rootSource}）→ {UmaFsConfig.DefaultPath}");
+            if (string.IsNullOrWhiteSpace(cdnRoot) || !Directory.Exists(cdnRoot))
+            {
+                Console.Error.WriteLine($"CDN 根目录无效: {cdnRoot ?? "(未配置)"}");
+                Console.Error.WriteLine("用 --cdn <路径> 指定目录，或先跑: umafs config set-cdn <路径>");
+                return 2;
+            }
+            if (!Directory.Exists(Path.Combine(cdnRoot, "Manifest")))
+            {
+                Console.Error.WriteLine($"{cdnRoot} 下没有 Manifest 目录，不像 CDN 布局");
+                return 2;
+            }
+            Console.Error.WriteLine($"[cdn] {cdnRoot}   平台 {cdnPlatform.ManifestName()}");
+            index = AssetIndex.FromCdn(cdnRoot, cdnPlatform, m => Console.Error.WriteLine("[cdn] " + m));
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(root))
+            {
+                if (!AssetStore.LooksLikeDataDirectory(root)) { }
+            }
+            else if (config.HasValidRoot) root = config.PersistentRoot!;
+
+            if (string.IsNullOrWhiteSpace(root) || !AssetStore.LooksLikeDataDirectory(root))
+            {
+                var detected = AssetStore.AutoDetect();
+                if (detected is not null) root = detected;
+            }
+
+            if (!AssetStore.LooksLikeDataDirectory(root))
+            {
+                Console.Error.WriteLine("找不到游戏数据目录。用 -r <Persistent 路径> 指定，或用 --cdn <CDN根目录> 走 CDN 布局。");
+                return 2;
+            }
+
+            if (!string.Equals(config.PersistentRoot, root, StringComparison.OrdinalIgnoreCase))
+            {
+                config.PersistentRoot = root;
+                config.Save();
+            }
+
+            if (config.AutoExtension == false) Naming.EnableExtensions = false;
+            index = AssetIndex.Load(root);
         }
 
-        if (config.AutoExtension == false) Naming.EnableExtensions = false;
-        if (noExt) Naming.EnableExtensions = false;
-
-        var index = AssetIndex.Load(root);
         string cmd = positional.Count > 0 ? positional[0].ToLowerInvariant() : "ls";
+
+        // `umafs U:` 等价于 `umafs mount U:`
+        if (cmd.Length == 2 && cmd[1] == ':')
+        {
+            mountPoint = positional[0].ToUpperInvariant();
+            cmd = "mount";
+        }
 
         return cmd switch
         {
@@ -154,7 +217,7 @@ internal static class Program
             "winfsp" => WinFspCmd(),
             "extract" => ExtractCmd(index, positional.ElementAtOrDefault(1), positional.ElementAtOrDefault(2)),
             "unpack" => ExtractCmd(index, positional.ElementAtOrDefault(1), positional.ElementAtOrDefault(2)),
-            "mount" => Mount(index, mountPoint, label ?? "UmaFs", showMissing),
+            "mount" => Mount(index, mountPoint ?? positional.ElementAtOrDefault(1), label ?? "UmaFs", showMissing, cdnMode),
             _ => Unknown(cmd)
         };
     }
@@ -191,8 +254,12 @@ internal static class Program
               fetch --no-verify     跳过 xxHash64 校验
 
             挂载命令（需要 WinFsp，未安装会用内置安装包自动装）:
-              mount -m <盘符>       挂载为只读盘，例如 mount -m U:
-                                    Ctrl+C 卸载
+              mount [盘符]          挂载为只读盘；不写盘符会自动挑一个空闲的
+              U:                    等价于 mount U:
+              --cdn <目录|平台>     CDN 目录布局：索引取自 <目录>/Manifest，
+                                    数据取自 <目录>/{Windows,Android,IOS}/assetbundles 与 Generic
+                                    也接受直接写平台名（用配置里的 cdnRoot）
+              --platform <名>       pc（默认）/ android / ios
 
             配置与诊断:
               config show           显示当前配置
@@ -344,7 +411,22 @@ internal static class Program
                 Console.WriteLine($"大小: {f.Size} ({Human(f.Size)})");
                 if (f.Entry is null)
                 {
-                    Console.WriteLine($"数据: {f.BlobPath}（明文直读，不在清单内）");
+                    // CDN 模式节点：信息全部来自清单行
+                    Console.WriteLine($"hash: {f.Hash}");
+                    Console.WriteLine($"分组: {f.Group}");
+                    Console.WriteLine($"加密: {(f.Encrypted ? $"是 (key={f.Key})" : "否")}");
+                    Console.WriteLine($"数据: {f.BlobPath}{(File.Exists(f.BlobPath) ? "" : "  [缺失]")}");
+                    if (File.Exists(f.BlobPath))
+                    {
+                        using var cs = OpenFile(index, f);
+                        var head = new byte[64];
+                        int n = cs.Read(head, 0, head.Length);
+                        var span = head.AsSpan(0, n);
+                        Console.WriteLine($"魔数: {Convert.ToHexString(span[..Math.Min(16, n)])}");
+                        var sb = new System.Text.StringBuilder();
+                        foreach (var b in span[..Math.Min(24, n)]) sb.Append(b is >= 32 and < 127 ? (char)b : '.');
+                        Console.WriteLine($"可读头: {sb}");
+                    }
                     return 0;
                 }
                 Console.WriteLine($"hash: {f.Entry.HashName}");
@@ -463,11 +545,24 @@ internal static class Program
 
     // ---------- 挂载 ----------
 
-    private static int Mount(AssetIndex index, string? mountPoint, string label, bool showMissing)
+    /// <summary>挑一个未占用的盘符（Z 往前找）。</summary>
+    private static string? PickFreeDrive()
     {
+        var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
+        for (char c = 'Z'; c >= 'D'; c--)
+            if (!used.Contains(c)) return $"{c}:";
+        return null;
+    }
+
+    private static int Mount(AssetIndex index, string? mountPoint, string label, bool showMissing, bool cdnMode)
+    {
+        // 不指定盘符就自动挑一个空闲的
+        if (string.IsNullOrWhiteSpace(mountPoint))
+            mountPoint = PickFreeDrive();
+
         if (string.IsNullOrWhiteSpace(mountPoint))
         {
-            Console.Error.WriteLine("用法: umafs mount -m <盘符>  例如 mount -m U:");
+            Console.Error.WriteLine("没有可用的空闲盘符。请显式指定，例如: umafs mount U:");
             return 2;
         }
 
@@ -510,7 +605,8 @@ internal static class Program
         }
         catch { }
 
-        Console.WriteLine($"已挂载 {host.MountPoint()}（卷标 {label}，{index.Entries.Count} 条目）");
+        string src = cdnMode ? $"CDN {index.CdnRoot}" : $"本机 {index.PersistentRoot}";
+        Console.WriteLine($"已挂载 {host.MountPoint()}（卷标 {label}，{index.AllFiles.Count} 文件）  来源: {src}");
         Console.WriteLine("按 Ctrl+C 卸载。");
 
         using var quit = new ManualResetEventSlim(false);
@@ -607,7 +703,7 @@ internal static class Program
             : Path.GetFullPath(outDir);
 
         Console.WriteLine("读取云端清单…");
-        var rm = RemoteManifest.FetchAsync(Console.WriteLine).GetAwaiter().GetResult();
+        var rm = RemoteManifest.FetchAsync(GamePlatform.Windows, Console.WriteLine).GetAwaiter().GetResult();
         Console.WriteLine($"清单就绪: {rm.Assets.Count} 条（{rm.Failures.Count} 个分清单失败）");
 
         var selected = rm.Assets
@@ -709,6 +805,7 @@ internal static class Program
                 Console.WriteLine($"  有效性: {(cfg.HasValidRoot ? "有效" : "无效或未设置")}");
                 Console.WriteLine($"自动补扩展名: {cfg.AutoExtension}");
                 Console.WriteLine($"对象索引缓存: {cfg.ObjectIndexCache}");
+                Console.WriteLine($"CDN 根目录: {cfg.CdnRoot ?? "(未设置)"}");
                 Console.WriteLine($"上次挂载点: {cfg.LastMountPoint ?? "(无)"}");
                 return 0;
             }
@@ -726,6 +823,21 @@ internal static class Program
                 cfg.PersistentRoot = p;
                 Console.WriteLine(cfg.Save() ? $"已保存: {p}" : "保存失败");
                 return cfg.HasValidRoot ? 0 : 1;
+            }
+
+            case "set-cdn":
+            {
+                string? p = args.Count > 1 ? args[1] : null;
+                if (string.IsNullOrWhiteSpace(p)) return Usage("config set-cdn 需要 CDN 根目录路径");
+                p = Path.GetFullPath(p);
+                if (!Directory.Exists(Path.Combine(p, "Manifest")))
+                {
+                    Console.Error.WriteLine($"{p} 下没有 Manifest 目录，不像 CDN 布局");
+                    return 1;
+                }
+                cfg.CdnRoot = p;
+                Console.WriteLine(cfg.Save() ? $"已保存 CDN 根: {p}" : "保存失败");
+                return 0;
             }
 
             case "auto":
@@ -894,10 +1006,17 @@ internal static class Program
         return n > 0 ? 0 : 1;
     }
 
-    private static Stream OpenFile(AssetIndex index, FileNode f) =>
-        f.IsRealFile
-            ? new FileStream(f.BlobPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16)
-            : new AssetStore(index.PersistentRoot).Open(f.Entry!);
+    private static Stream OpenFile(AssetIndex index, FileNode f)
+    {
+        if (f.IsRealFile)
+            return new FileStream(f.BlobPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16);
+
+        // CDN 模式：节点没有 ManifestEntry，直接用 BlobPath + 清单里的 key
+        if (f.Entry is null)
+            return AssetStore.Open(f.BlobPath, (long)f.Key);
+
+        return new AssetStore(index.PersistentRoot).Open(f.Entry);
+    }
 
     private static readonly System.Text.Json.JsonSerializerOptions JsonOpts = new()
     {

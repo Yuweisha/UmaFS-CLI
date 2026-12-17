@@ -18,7 +18,13 @@ public static class Naming
         if (!EnableExtensions) return name;
         if (node.IsRealFile) return name;
         var entry = node.Entry;
-        if (entry is null) return name;
+        if (entry is null)
+        {
+            // CDN 模式：没有清单条目，用构建时推断的后缀
+            string s = node.SuggestedExtension;
+            if (s.Length == 0 || name.EndsWith(s, StringComparison.OrdinalIgnoreCase)) return name;
+            return name + s;
+        }
         if (name.EndsWith(".manifest", StringComparison.OrdinalIgnoreCase)) return name;
 
         string ext = entry.Kind switch

@@ -262,6 +262,15 @@ public sealed class RemoteManifest
         return (ParseBsv(ms.ToArray()), raw);
     }
 
+    /// <summary>解析一个 LZ4 frame 压缩的 BSV 清单字节（供离线/CDN 目录模式使用）。</summary>
+    public static List<RemoteAsset> ParseManifestBytes(byte[] rawLz4)
+    {
+        using var dec = LZ4Stream.Decode(new MemoryStream(rawLz4));
+        using var ms = new MemoryStream();
+        dec.CopyTo(ms);
+        return ParseBsv(ms.ToArray());
+    }
+
     // ---------- BSV 解析 ----------
 
     private const byte TText = 64, TUint4 = 17, TUlong8 = 18, TFixed = 33, TSkip8 = 19;

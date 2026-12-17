@@ -13,6 +13,10 @@ public sealed class UmaFsConfig
     [JsonPropertyName("persistentRoot")]
     public string? PersistentRoot { get; set; }
 
+    /// <summary>CDN 目录布局的根（含 Manifest/、Windows/、Generic/ 等）。</summary>
+    [JsonPropertyName("cdnRoot")]
+    public string? CdnRoot { get; set; }
+
     [JsonPropertyName("lastMountPoint")]
     public string? LastMountPoint { get; set; }
 

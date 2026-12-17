@@ -80,6 +80,13 @@ public sealed class AssetStore
         return new AssetStream(path, entry.EncryptionKey);
     }
 
+    /// <summary>按绝对路径 + 清单里的密钥打开（CDN 目录模式用）。</summary>
+    public static AssetStream Open(string blobPath, long key)
+    {
+        if (!File.Exists(blobPath)) throw new FileNotFoundException($"资源数据缺失: {blobPath}", blobPath);
+        return new AssetStream(blobPath, key);
+    }
+
     /// <summary>一次性读出解密后的完整内容。</summary>
     public byte[] ReadAll(ManifestEntry entry)
     {

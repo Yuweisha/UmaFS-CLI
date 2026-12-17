@@ -245,8 +245,13 @@ internal sealed class UmaFileSystem : FileSystemBase
             return new FileStream(file.BlobPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16);
 
         if (!_index.FileExists(file))
-            throw new FileNotFoundException($"资源数据缺失: {file.Entry?.Name}", file.BlobPath);
-        return _store.Open(file.Entry!);
+            throw new FileNotFoundException($"资源数据缺失: {file.FullPath}", file.BlobPath);
+
+        // CDN 目录模式：节点没有 ManifestEntry，密钥来自清单第 7 字段
+        if (file.Entry is null)
+            return AssetStore.Open(file.BlobPath, (long)file.Key);
+
+        return _store.Open(file.Entry);
     }
 
     private FileInfo BuildFileInfo(FsNode node)
