@@ -208,7 +208,7 @@ internal static class Program
             "export" => Export(index, positional.ElementAtOrDefault(1), positional.ElementAtOrDefault(2)),
             "find" => Find(index, positional.ElementAtOrDefault(1), json),
             "stats" => Stats(index, json),
-            "check" => CheckCmd(index, json),
+            "check" => CheckCmd(index, json, fetchOut),
             "fetch" => FetchCmd(index, fetchOut, fetchGroup, fetchParallel, scanBudget, dryRun, noVerify, json),
             "bundle" => BundleCmd(index, positional.Skip(1).ToList()),
             "locate" => LocateCmd(index, positional.ElementAtOrDefault(1), json, scanBudget),
@@ -520,6 +520,33 @@ internal static class Program
 
     private static int Stats(AssetIndex index, bool json)
     {
+        // CDN 模式：按虚拟路径的顶层目录分组
+        if (index.IsCdn)
+        {
+            var files = index.AllFiles
+                .Where(f => !f.FullPath.StartsWith("\\_manifests"))
+                .ToList();
+            var grp = files
+                .GroupBy(f => f.FullPath.TrimStart('\\').Split('\\')[0])
+                .Select(g => new { name = g.Key, files = g.Count(), bytes = g.Sum(x => x.Size) })
+                .OrderByDescending(g => g.bytes)
+                .ToList();
+
+            if (json)
+            {
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(grp, JsonOpts));
+                return 0;
+            }
+
+            Console.WriteLine($"来源: CDN {index.CdnRoot}");
+            Console.WriteLine($"文件总数: {files.Count}   解压后合计: {Human(files.Sum(f => f.Size))}");
+            Console.WriteLine();
+            Console.WriteLine($"{"顶层目录",-22}{"文件数",10}{"大小",14}");
+            foreach (var g in grp.Take(40))
+                Console.WriteLine($"{g.name,-22}{g.files,10}{Human(g.bytes),14}");
+            return 0;
+        }
+
         var groups = index.Entries
             .Where(e => !e.Name.StartsWith("/"))
             .GroupBy(e => e.Name.Split('/')[0])
@@ -605,8 +632,9 @@ internal static class Program
         }
         catch { }
 
+        string kind = cdnMode ? "CDN 清单(仅当前平台)" : "本机清单";
         string src = cdnMode ? $"CDN {index.CdnRoot}" : $"本机 {index.PersistentRoot}";
-        Console.WriteLine($"已挂载 {host.MountPoint()}（卷标 {label}，{index.AllFiles.Count} 文件）  来源: {src}");
+        Console.WriteLine($"已挂载 {host.MountPoint()}（卷标 {label}，{kind} {index.AllFiles.Count} 项）  来源: {src}");
         Console.WriteLine("按 Ctrl+C 卸载。");
 
         using var quit = new ManualResetEventSlim(false);
@@ -625,8 +653,51 @@ internal static class Program
     /// check — 核对清单与本地 dat 的一致性。
     /// 缺数据的条目按分组归类：DelayRelease 这类通常服务器上也没发布（CDN 返回 NoSuchKey）。
     /// </summary>
-    private static int CheckCmd(AssetIndex index, bool json)
+    private static int CheckCmd(AssetIndex index, bool json, string? outPath)
     {
+// CDN 模式：直接核对清单条目对应的 BlobPath 是否存在
+        if (index.IsCdn)
+        {
+            var all = index.AllFiles
+                .Where(f => !f.FullPath.StartsWith("\\_manifests"))
+                .ToList();
+            var miss = all.Where(f => !File.Exists(f.BlobPath)).ToList();
+
+            var byTopCdn = miss
+                .GroupBy(f => f.FullPath.TrimStart('\\').Split('\\')[0])
+                .Select(g => new { dir = g.Key, count = g.Count() })
+                .OrderByDescending(g => g.count)
+                .Take(20)
+                .ToList();
+
+            if (outPath is not null)
+                File.WriteAllLines(Path.GetFullPath(outPath),
+                    miss.Select(f => f.FullPath.TrimStart('\\')), System.Text.Encoding.UTF8);
+
+            if (json)
+            {
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(
+                    new { total = all.Count, missing = miss.Count, byTopCdnDir = byTopCdn }, JsonOpts));
+                return 0;
+            }
+
+            Console.WriteLine($"来源: CDN {index.CdnRoot}");
+            Console.WriteLine($"清单条目: {all.Count}");
+            Console.WriteLine($"有数据:   {all.Count - miss.Count}");
+            Console.WriteLine($"缺数据:   {miss.Count}");
+            if (outPath is not null) Console.WriteLine($"缺失清单已写入: {Path.GetFullPath(outPath)}");
+            if (miss.Count > 0)
+            {
+                Console.WriteLine();
+                Console.WriteLine("缺失按顶层目录:");
+                foreach (var g in byTopCdn) Console.WriteLine($"  {g.dir,-24} {g.count}");
+                Console.WriteLine();
+                Console.WriteLine("样例:");
+                foreach (var f in miss.Take(10)) Console.WriteLine($"  {f.FullPath}");
+            }
+            return 0;
+        }
+
         var files = index.Entries.Where(e => !e.Name.StartsWith("/")).ToList();
         var missing = new List<ManifestEntry>();
         var missingLock = new object();
@@ -636,6 +707,11 @@ internal static class Program
             string p = Path.Combine(index.PersistentRoot, "dat", e.HashName[..2], e.HashName);
             if (!File.Exists(p)) lock (missingLock) missing.Add(e);
         });
+
+        if (outPath is not null)
+            File.WriteAllLines(Path.GetFullPath(outPath),
+                missing.Select(e => e.Name).OrderBy(x => x, StringComparer.Ordinal),
+                System.Text.Encoding.UTF8);
 
         var byGroup = missing
             .GroupBy(e => e.Group.ToString())
